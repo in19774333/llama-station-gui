@@ -1,0 +1,143 @@
+classDiagram
+    class BackendKind {
+        <<enumeration>>
+        CUDA
+        Vulkan
+        CPU
+    }
+
+    class Config {
+        +String server_exe
+        +String models_dir
+        +u16 port
+        +i64 n_ctx
+        +i32 n_gpu_layers
+        +BackendKind backend
+        +String cuda_dll_dir
+        +u64 vram_reserve_mb
+        +bool auto_vram_guard
+        +load() Config
+        +save() Result~void, String~
+    }
+
+    class ModelInfo {
+        +String name
+        +String path
+        +u64 size_mb
+    }
+
+    class ServiceStatus {
+        +bool online
+        +Option~u32~ pid
+        +String model
+        +i64 ctx
+        +i64 slots
+        +BackendKind active_backend
+        +String error
+    }
+
+    class VramInfo {
+        +u64 total_mb
+        +u64 used_mb
+        +u64 free_mb
+        +f32 util_pct
+    }
+
+    class ServiceManager {
+        +Arc~Mutex~Option~Child~~ child
+        +new() ServiceManager
+        +scan_models(dir) Vec~ModelInfo~
+        +start(cfg, model_path) Result~u32, String~
+        +stop(port) String
+        +props(port) Option~Value~
+        +status(port) ServiceStatus
+        +vram_info() VramInfo
+        +detect_backend(exe_dir) BackendKind
+        +effective_gpu_layers(cfg, model_size_mb, vram) i32
+    }
+
+    class StationApp {
+        -Config config
+        -Vec~ModelInfo~ models
+        -ServiceStatus status
+        -ServiceManager manager
+        +save_settings()
+        +refresh()
+        +poll_worker()
+    }
+
+    Config "1" --> "1" BackendKind : backend
+    ServiceManager ..> Config : reads
+    ServiceManager ..> VramInfo : produces
+    ServiceManager ..> ModelInfo : scans
+    StationApp "1" --> "1" Config : owns
+    StationApp "1" --> "1" ServiceManager : uses
+    ServiceStatus ..> BackendKind : reports
+
+    %% ---------- §10 形态甲：全自动下载新增类型 ----------
+    class DownloadStage {
+        <<enumeration>>
+        Resolving
+        ProgramZip
+        RuntimeZip
+        Extracting
+        Verifying
+        Applying
+        Restarting
+        Done
+    }
+
+    class DownloadProgress {
+        +DownloadStage stage
+        +String mirror_label
+        +String url
+        +String file_label
+        +u64 done_bytes
+        +u64 total_bytes
+        +f64 speed_bps
+        +usize attempt
+        +usize total_attempts
+        +Option~String~ last_error
+    }
+
+    class DownloadOutcome {
+        +PathBuf program_zip
+        +Option~PathBuf~ runtime_zip
+        +String mirror_label
+    }
+
+    class AssetKind {
+        <<enumeration>>
+        Program
+        Runtime
+    }
+
+    class CandidateUrl {
+        +String url
+        +String mirror_label
+        +AssetKind kind
+    }
+
+    class Config {
+        +Vec~String~ download_mirrors
+        +download_mirrors: Vec~String~
+    }
+
+    class GuideState {
+        <<enumeration>>
+        Unchecked
+        Detecting
+        MissingCuda
+        Downloading
+        Ready
+        Applying
+        Applied
+        Active
+        Error~String~
+    }
+
+    DownloadProgress ..> DownloadStage : stage
+    CandidateUrl ..> AssetKind : kind
+    DownloadOutcome ..> PathBuf : paths
+    GuideState ..> DownloadStage : Downloading 驱动
+    Config ..> DownloadProgress : 镜像列表输入

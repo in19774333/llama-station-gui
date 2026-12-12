@@ -1,0 +1,55 @@
+sequenceDiagram
+    participant U as 用户
+    participant A as app.rs (UI)
+    participant C as Config
+    participant M as ServiceManager
+    participant S as llama-server.exe (CUDA)
+    participant G as GPU (nvidia-smi)
+
+    U->>A: 选择模型 + 点击「启动」
+    A->>M: start(cfg, model_path)（后台线程）
+    M->>G: vram_info() 读显存
+    G-->>M: total=6144 / used=2068 / free≈4076
+    M->>M: effective_gpu_layers() 估算 need
+    alt free 充足（0.8B 模型）
+        M->>M: ngl = -1（全卸载）
+    else free 不足（4B-Q8_0）
+        M->>M: ngl = 24（混合卸载，L2 降级）
+    end
+    M->>S: spawn: -m … -c n_ctx -ngl <ngl> --host/port
+    Note over M,S: current_dir=exe_dir → 自动加载同目录 ggml-cuda.dll + CUDA runtime DLL
+    S->>G: 加载 N 层到显存（CUDA kernel）
+    loop 最多 40 次 × 1s
+        M->>S: GET /props
+        S-->>M: 就绪 JSON
+    end
+    S-->>A: WorkerResult::Started(pid)
+    A->>M: status() → active_backend=CUDA
+    A-->>U: 显示「CUDA 后端已启用 · GPU 卸载 N 层」
+
+    %% ---------- §10 形态甲：一键启用（下载→重启） ----------
+    participant G as gpu_guide.rs
+    participant B as backend.rs
+    participant P as DownloadProgress(Arc)
+
+    U->>A: 点「▶ 一键启用 GPU 加速」
+    A->>A: guide_state=Downloading；spawn 后台线程
+    A->>G: download_cuda_bundle(cfg, tag, P, cancel)
+    loop 每个候选 URL（镜像×命名变体）
+        G->>P: 写 mirror_label/url/attempt/阶段
+        G->>G: download_file(流式 + 停滞看门狗)
+        alt 成功且 validate_zip 通过
+            G->>P: 阶段=Extracting
+            G->>G: extract_zip(主 zip)
+            G->>B: apply_cuda_bundle_with_runtime(主, 运行, cfg)
+            Note over B: 备份旧exe→解压→补齐运行时DLL→校验4 DLL→改config
+        else 失败
+            G->>P: last_error=翻译(网络失败/超时/被墙)
+            G->>G: 清理 .part，尝试下一镜像
+        end
+    end
+    B->>S: start()（用 CUDA 版重启，/props 探活）
+    S-->>B: 就绪
+    B-->>A: WorkerResult::AutoEnabled(Ok)
+    A->>A: guide_state=Active；总览徽章「已生效」
+    A-->>U: ✅ CUDA 后端已启用 · GPU 卸载 N 层
